@@ -435,6 +435,12 @@ def warm_downloaded_cache(articles):
         _exists_cache[rel] = (now, bool(ok))
 
 
+def reading_minutes(content_html):
+    """Whole-minute reading estimate from a rendered article fragment (~220 words/min, minimum 1)."""
+    words = len(re.findall(r"\w+", re.sub(r"<[^>]+>", " ", content_html or "")))
+    return max(1, round(words / 220)) if words else 0
+
+
 def public(a):
     out = dict(a)
     out["pdf_url"] = f"/files/{a['pdf']}" if downloaded(a.get("pdf")) else None
@@ -639,6 +645,7 @@ async def _write_readable_copy(a):
         os.makedirs(incoming, exist_ok=True)
         meta = fetch_news_article(a["url"])
         content = localize_images(news_document(a, meta), incoming)
+        meta["reading_time"] = meta.get("reading_time") or reading_minutes(content)
         with open(os.path.join(incoming, "content.html"), "w", encoding="utf-8") as f:
             f.write(content)
         return meta
@@ -658,12 +665,15 @@ async def _write_readable_copy(a):
         os.makedirs(os.path.dirname(abs_path(rel)), exist_ok=True)
         os.replace(incoming, abs_path(rel))
         a["doc"], a["fetched"] = f"{rel}/content.html", now_iso()
+        if meta.get("reading_time"):
+            a["reading_time"] = meta["reading_time"]
         _exists_cache.pop(a["doc"], None)
         store.save()
 
 
 def remote_article_content(a):
     """Render sanitized HTML in memory; do not launch a disk-backed Chromium profile."""
+    import freedium
     import medium_render
     from pipeline import FREEDIUM_MIRRORS
     route = medium_render.prepare(a['url'])
@@ -672,18 +682,19 @@ def remote_article_content(a):
     else:
         meta = None
         problems = []
-        for base in FREEDIUM_MIRRORS:
+        for base in freedium.candidates(FREEDIUM_MIRRORS, problems):
             try:
-                meta = fetch_news_article(base.rstrip('/') + '/' + a['url'])
+                meta = freedium.fetch(base, a['url'])
+                freedium.reachable(base)
                 break
             except Exception as exc:
-                problems.append(f"{urlsplit(base).hostname}: {polite.describe_error(exc)}")
+                problems.append(freedium.failure(base, exc))
                 continue
         if meta is None:
             raise PipelineError((route.get('reason') or 'Direct article download failed') + '. '
-                                + 'Fallbacks failed: ' + '; '.join(problems)
+                                + 'Fallbacks failed: ' + ('; '.join(problems) or 'no Freedium mirror is configured')
                                 + '. No article was uploaded. Open the original article to check access.')
-        body = meta['body']
+        body = meta.pop('body')
     meta = dict(meta, route=route['route'], reason=route.get('reason', 'free story'))
     return meta, medium_render.render_header(meta, a['url'], body, route['route']) + '\n' + body
 
@@ -712,7 +723,8 @@ def save_remote_document(a, meta, content):
         if store.article(a['id']) is not a:
             raise PipelineError('This article was removed while it was being saved.')
         a.update(title=meta.get('title') or a['title'], author=meta.get('author') or a.get('author', ''),
-                 doc=rel + '/content.html', fetched=now_iso(), via=meta.get('route'))
+                 doc=rel + '/content.html', fetched=now_iso(), via=meta.get('route'),
+                 reading_time=meta.get('reading_time') or reading_minutes(content))
         store.save()
     store.flush()
 
@@ -760,6 +772,7 @@ class ArticleIn(BaseModel):
     claps: int | None = None
     source: str | None = None  # "auto" when the curator added it
     locked: bool | None = None  # True = member-only, when the caller already checked
+    reading_time: int | None = None  # minutes, when a search/discover hit already carried it
 
 
 class MoveIn(BaseModel):
@@ -1235,6 +1248,8 @@ def create_article(fields):
             a["source"] = fields["source"]
         if fields.get("locked") is not None:
             a["locked"] = bool(fields["locked"])  # True = member-only (paywalled)
+        if fields.get("reading_time"):
+            a["reading_time"] = int(fields["reading_time"])  # already known from a search/discover hit
         store.add(a)
     return a
 
@@ -1358,6 +1373,8 @@ async def run_job(job, a):
             a["author"] = meta.get("author") or a["author"]
             a["snippet"] = a["snippet"] or meta.get("subtitle", "")
             a["doc"], a["pdf"], a["fetched"] = f"{rel}/content.html", f"{rel}/article.pdf", now_iso()
+            if meta.get("reading_time"):
+                a["reading_time"] = meta["reading_time"]
             _exists_cache.pop(a["doc"], None)   # these files just changed
             _exists_cache.pop(a["pdf"], None)
             a["via"], a["via_reason"] = meta.get("route"), meta.get("reason")

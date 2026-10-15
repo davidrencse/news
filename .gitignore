@@ -14,6 +14,8 @@ search-index/*.db-wal
 *.tmp
 .tmp-bulk-100k/
 .tmp-telegram-retirement.json
+.tmp-telegram-verification.json
+download-library-state/
 .tmp-remote-live.py
 .tmp-selftest-storage.log
 

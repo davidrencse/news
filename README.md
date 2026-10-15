@@ -159,6 +159,14 @@ click article → check the story on Medium
     Medium refuses the request     → freedium-mirror.cfd             ─┘
 ```
 
+A mirror is someone else's server, so its page is never trusted. `freedium.py` checks that the answer
+is the story (not the mirror's error page, its homepage, or a Cloudflare challenge) and rebuilds it
+in Python from a fixed set of tags: scripts, styles and attributes are dropped, links must be
+http(s), and images are kept only from Medium's CDN or the mirror itself. While a mirror's page is
+open in the headless browser it cannot make requests to this computer or your home network.
+Mirrors are tried in order; one that could not be reached is tried last for the next five minutes,
+and one that asked the app to wait longer than ten seconds is skipped until that time is up.
+
 Nothing is downloaded until you open an article. Everything else — search, Discover,
 recommendations — deals in links only.
 
@@ -408,7 +416,8 @@ Telegram mode trades these for zero local content cache.
 
 Every request to another site goes through `polite.py` — sitemaps, post pages, tag feeds, Freedium.
 
-- A minimum gap per site: 1 second for Medium, 3 seconds for the Freedium mirror.
+- A minimum gap per site: 1 second for Medium, 3 seconds for each public Freedium mirror (a
+  self-hosted one on this machine keeps the 1-second default).
 - On HTTP 403, 429, or 503 the gap grows, new requests wait at least as long as `Retry-After` asks,
   and the gap shrinks back as requests succeed.
 - The curator skips its turn while Medium has asked the app to wait, and the sidebar panel says so.
@@ -425,7 +434,7 @@ shells use `export NAME="value"`. Restart the server after changing them.
 
 | Setting | What |
 |---|---|
-| `FREEDIUM_BASE` | The mirror to use. The public mirrors keep going down, so `run.bat` defaults this to a self-hosted Freedium at `http://localhost:6752` — see [docs/freedium-selfhost.md](docs/freedium-selfhost.md). Override it to point elsewhere, e.g. `set FREEDIUM_BASE=https://freedium.cfd` |
+| `FREEDIUM_BASE` | The mirror to use. `run.bat` defaults this to `https://freedium-mirror.cfd`. Override it to point elsewhere, e.g. `set FREEDIUM_BASE=https://freedium.cfd` or a self-hosted instance ([docs/freedium-selfhost.md](docs/freedium-selfhost.md)). It must be a full `http://` or `https://` address; anything else is ignored with a note at startup, and is not replaced by a public mirror |
 | `PORT` | Server port. Defaults to `8765` |
 | `HOST` | Listen address. Defaults to `0.0.0.0` for phone access on your network; use `127.0.0.1` for this computer only |
 | `MEDIUM_LIBRARY_STORAGE` | `telegram` by default; `local` explicitly enables legacy local storage |
@@ -475,6 +484,26 @@ launch step. `restore_telegram.py` refuses to create a cache unless explicitly r
 `MEDIUM_LIBRARY_STORAGE=local` for recovery. Do not delete an old working copy until every file
 has a verified Telegram upload and the TGFS index has been backed up.
 
+To retire an old local copy: `migrate_telegram_cache.py` uploads whatever Telegram does not already
+hold and writes a receipt; `verify_telegram_backup.py --receipt <receipt>` then proves the receipt,
+read-only. It re-hashes every local file, finds the same content in the TGFS index, confirms the
+Telegram messages exist, and downloads each distinct file from Telegram to compare its SHA-256
+(nothing is written to disk; an interrupted run resumes). Only a folder it prints as
+`SAFE TO DELETE` should be deleted, and neither script deletes anything itself. Both run with the
+TGFS checkout's Python and can run while the app or the TGFS UI is open, because they share the
+login instead of taking it.
+
+### Downloading saved links in bulk
+
+Articles are downloaded when you open them. `download_library.py` does the same for many links:
+it asks the running app for one article at a time and waits for it to be saved in Telegram, so the
+app stays the only writer. It works through your own saves by default (`--source mine`, 200 per
+run), resumes where it stopped, sits out any wait a source asks for, and stops after five failures
+in a row. `--dry-run` only counts. `--source bulk` or `all` includes bulk-imported links; that is
+not a way to fetch a library of hundreds of thousands of links. Each saved article re-uploads the
+record of changed rows and a TGFS index snapshot, both of which grow with every article, and the
+content comes through a volunteer-run mirror at one page every few seconds.
+
 Explicit local mode is retained for offline tests and standalone use only:
 `MEDIUM_LIBRARY_STORAGE=local` plus `MEDIUM_LIBRARY_DATA` selects local files. `run.bat` always
 selects Telegram mode regardless of those old data-path settings.
@@ -518,6 +547,7 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/search?q=vector%20database"
 |---|---|
 | `app.py` | FastAPI server: library API, Discover, recommendations, job runner |
 | `medium_render.py` | Checks each story on Medium: renders free stories from the post page, sends member-only ones (or refusals) to Freedium |
+| `freedium.py` | The Freedium fallback: which mirrors to ask, whether the answer is the story, and the allowlist that rebuilds it |
 | `pipeline.py` | Playwright → HTML + PDF |
 | `medium_index.py` | Sitemap crawler, SQLite full-text index, and the search itself |
 | `relevance.py` | Query parsing and scoring, shared by search and recommendations |
@@ -534,6 +564,8 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/search?q=vector%20database"
 | `selftest.py` | Offline self-test of the library API, search index, renderer and curator |
 | `run.bat` | Windows launcher for the existing E: drive and TGFS setup |
 | `restore_telegram.py`, `sync_telegram.py` | Optional archive recovery and incremental uploads using the external TGFS environment |
+| `migrate_telegram_cache.py`, `verify_telegram_backup.py` | Upload an old local copy to Telegram with a receipt, then prove the receipt before the copy is deleted |
+| `download_library.py` | Download saved links into Telegram in resumable batches, through the running app |
 | `bulk_add_from_index.py` | Maintenance script for adding links from the local index; inspect its configured paths before running |
 | `PRODUCT.md` | Product direction and design context |
 
@@ -583,6 +615,8 @@ On macOS/Linux, use `.venv/bin/python` in place of `.\.venv\Scripts\python.exe`.
 fingerprint reuse. It uses temporary data and requires no network or browser.
 `test_telegram_setup.py` checks TGFS paths and restored-file validation using temporary fixtures; it
 does not load TGFS credentials or connect to Telegram.
+`test_freedium.py` checks the Freedium fallback: mirror settings and ordering, refusing pages that
+are not the story, and the allowlist against hostile markup. It needs no network or browser.
 
 `python selftest.py` runs the whole app against stubbed Medium pages and a stub Freedium mirror on
 localhost. It never touches the network and never writes to your library — it works in a temporary

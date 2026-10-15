@@ -21,8 +21,13 @@ staying alive.
   The self-hosted instance is tried first; the public host stays as a last
   resort and fails fast when it is unreachable. Override `FREEDIUM_BASE`, or set
   a comma-separated `FREEDIUM_MIRRORS`, to change this.
-- A Freedium page is parsed by the same readability path (`briefing.fetch_article`)
-  the app already uses, so the self-hosted instance is a drop-in for the mirrors.
+- A Freedium page is read by `freedium.extract`, which understands both layouts
+  mirrors serve: the classic one this self-hosted instance uses (the story in
+  `.main-content`, no `<article>`) and the newer `<article>`/`.prose` one. Only
+  the story is kept; the site's notices and problem-report dialog are not.
+- The instance answers a story it cannot load with its "Oppps!" page and an HTTP
+  404/500. The app treats that as a refusal at once and moves to the next mirror,
+  so a blocked instance costs a second or two per story, not a 45-second wait.
 
 ## One-time setup
 

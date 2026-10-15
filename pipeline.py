@@ -1,7 +1,8 @@
 """Article pipeline: Medium link -> clean article -> local copy -> continuous reader + single-page PDF.
 
 1. medium_render.prepare() checks the story on Medium. Free stories are rendered from Medium's own page;
-   member-only ones (or ones Medium refuses) are loaded through Freedium and cleaned into the same HTML.
+   member-only ones (or ones Medium refuses) are loaded through Freedium, where freedium.extract()
+   rebuilds them into the same HTML.
 2. Images are downloaded next to the article so it reads offline.
 3. content.html (the clean article) is written for the in-app reader, then printed with the same styles,
    math and code highlighting into article.pdf: one continuous page with no page breaks.
@@ -20,74 +21,15 @@ from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
 
+import freedium
 import medium_render
 import polite
+from freedium import BASE as FREEDIUM_BASE, MIRRORS as FREEDIUM_MIRRORS  # FREEDIUM_BASE first, then fallbacks
 from performance import ARTICLE_WORKERS, IMAGE_WORKERS
 
-FREEDIUM_BASE = os.environ.get("FREEDIUM_BASE", "https://freedium-mirror.cfd").rstrip("/")
-# Mirrors tried in order when the one above doesn't return the article. Freedium mirrors come and go,
-# so a single dead host must not be the end of the paywalled route. Setting FREEDIUM_MIRRORS (a
-# comma-separated list) replaces the built-in fallback rather than adding to it.
-_EXTRA = [m.strip().rstrip("/") for m in os.environ.get("FREEDIUM_MIRRORS", "").split(",") if m.strip()]
-FREEDIUM_MIRRORS = list(dict.fromkeys([FREEDIUM_BASE] + (_EXTRA or ["https://freedium.cfd"])))
 CHROMIUM_PATH = os.environ.get("CHROMIUM_PATH")  # use a Chromium already on this machine
 MAX_PARALLEL = ARTICLE_WORKERS
 PAGE_WIDTH_PX = 794  # A4 width; the PDF is one page this wide and as tall as the article
-
-# Runs inside the Freedium page: metadata plus the story rebuilt from a small set of safe tags.
-SANITIZE_JS = r"""
-() => {
-  const art = document.querySelector('article');
-  if (!art) return null;
-  const text = el => (el ? el.innerText.trim() : '');
-  const header = art.querySelector('header');
-  const meta = { title: text(art.querySelector('h1')) || document.title.replace(/\s*-\s*Freedium$/, ''),
-                 author: '', date_text: '', subtitle: '' };
-  if (header) {
-    const by = [...header.querySelectorAll('div')].find(d => /^By\s/.test(text(d)));
-    if (by) meta.author = text(by).split('\n')[0].replace(/^By\s+/, '').trim();
-    const ps = [...header.querySelectorAll(':scope > p')];
-    meta.date_text = text(ps[0]);
-    meta.subtitle = text(ps[1]);
-  }
-  const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const http = u => (/^https?:\/\//i.test(u || '') ? u : '');
-  const RENAME = { B: 'strong', I: 'em', H1: 'h2', H2: 'h2', H3: 'h2', H4: 'h3', H5: 'h3', H6: 'h3' };
-  const KEEP = new Set(['P', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'EM', 'STRONG', 'CODE', 'SUP', 'SUB', 'S', 'DEL',
-                        'FIGURE', 'FIGCAPTION', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH']);
-  const DROP = new Set(['SCRIPT', 'STYLE', 'BUTTON', 'SVG', 'NOSCRIPT', 'FORM', 'INPUT', 'NAV', 'DIALOG', 'SELECT']);
-  function walk(node) {
-    if (node.nodeType === 3) return esc(node.nodeValue);
-    if (node.nodeType !== 1) return '';
-    const tag = node.tagName;
-    if (DROP.has(tag)) return '';
-    const inner = () => [...node.childNodes].map(walk).join('');
-    if (tag === 'PRE') {
-      const cls = `${node.className} ${node.querySelector('code')?.className || ''}`.match(/(?:language|lang)-([\w+#-]+)/);
-      return `<pre${cls ? ` data-lang="${esc(cls[1])}"` : ''}><code>${esc(node.innerText.replace(/\n$/, ''))}</code></pre>`;
-    }
-    if (tag === 'IMG') {
-      const srcset = (node.getAttribute('srcset') || '').split(',').pop().trim().split(' ')[0];
-      const src = http(node.currentSrc) || http(node.getAttribute('src')) || http(srcset);
-      return src ? `<img src="${esc(src)}" alt="${esc(node.alt || '')}">` : '';
-    }
-    if (tag === 'PICTURE') { const img = node.querySelector('img'); return img ? walk(img) : ''; }
-    if (tag === 'A') { const href = http(node.getAttribute('href')); return href ? `<a href="${esc(href)}">${inner()}</a>` : inner(); }
-    if (tag === 'IFRAME') {
-      const src = http(node.src);
-      return src ? `<div class="card">&#9654; Embedded content (open online) <a href="${esc(src)}">${esc(src)}</a></div>` : '';
-    }
-    if (tag === 'BR') return '<br>';
-    if (tag === 'HR') return '<hr class="section">';
-    if (RENAME[tag]) return `<${RENAME[tag]}>${inner()}</${RENAME[tag]}>`;
-    if (KEEP.has(tag)) return `<${tag.toLowerCase()}>${inner()}</${tag.toLowerCase()}>`;
-    const content = inner();  // unknown wrappers (div, span, section…) are unwrapped
-    return /^(DIV|SECTION|ARTICLE|MAIN|HEADER|FOOTER)$/.test(tag) && content.trim() ? `${content}\n` : content;
-  }
-  meta.body = walk(art.querySelector('.prose') || art).trim();
-  return meta;
-}
-"""
 
 IMG_SRC = re.compile(r'<img src="(https?://[^"]+)"')
 MAGIC = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"RIFF", ".webp"), (b"<svg", ".svg"), (b"<?xml", ".svg"))
@@ -143,7 +85,7 @@ class PdfPipeline:
         return asyncio.Lock()
 
     def freedium_url(self, medium_url: str, base=None) -> str:
-        return f"{(base or FREEDIUM_BASE).rstrip('/')}/{medium_url}"
+        return freedium.article_url(base or FREEDIUM_BASE, medium_url)
 
     async def render(self, medium_url: str, out_dir: str, on_stage=lambda stage, **info: None) -> dict:
         """Awaitable from any event loop; the work itself runs on the Playwright thread.
@@ -198,7 +140,9 @@ class PdfPipeline:
         # Playwright error that render()'s retry handles cleanly.
         browser = await self._ensure_browser()
         async with self._sem:
-            ctx = await browser.new_context(viewport={"width": PAGE_WIDTH_PX, "height": 1123}, color_scheme="light")
+            # A mirror's page gets no way to leave files or a worker behind on this machine.
+            ctx = await browser.new_context(viewport={"width": PAGE_WIDTH_PX, "height": 1123}, color_scheme="light",
+                                            accept_downloads=False, service_workers="block")
             try:
                 page = await ctx.new_page()
                 # Free stories come straight from Medium; only paywalled or refused ones go through Freedium.
@@ -233,33 +177,85 @@ class PdfPipeline:
                     pass  # the browser may have died mid-render; don't let cleanup mask the real error
 
     async def _from_freedium(self, page, medium_url, on_stage=None):
-        """Try each mirror in turn; a dead or empty one must not end the paywalled route."""
+        """Try each mirror in turn; a dead, refusing or empty one must not end the paywalled route."""
         problems = []
-        for base in FREEDIUM_MIRRORS:
+        for base in freedium.candidates(FREEDIUM_MIRRORS, problems):
             url = self.freedium_url(medium_url, base)
             if on_stage:
                 on_stage("freedium", freedium_url=url)
-            await asyncio.to_thread(polite.limiter(base).wait, True)  # space out hits on the free mirror
+            limiter = polite.limiter(base)
+            await asyncio.to_thread(limiter.wait, True)  # space out hits on the free mirror
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                await page.wait_for_selector("article h1", timeout=45000)
-            except Exception as e:
-                problems.append(f"{urlsplit(base).netloc}: {type(e).__name__}")
+                meta = await self._read_mirror(page, base, url, limiter)
+            except freedium.MirrorError as e:
+                problems.append(f"{urlsplit(base).netloc}: {e}")
                 continue
+            limiter.succeeded()
+            freedium.reachable(base)
+            return meta
+        if not problems:
+            raise PipelineError("No Freedium mirror is configured. Set FREEDIUM_BASE to one.")
+        raise PipelineError("No Freedium mirror returned the article (" + "; ".join(problems) + "). "
+                            "The mirrors may be down, or the link unsupported.")
+
+    async def _read_mirror(self, page, base, url, limiter):
+        """One mirror's answer for one story, or MirrorError saying why it isn't the story."""
+        mirror = urlsplit(base).netloc.lower()
+
+        async def guard(route):
+            # The mirror's page runs in a real browser on this machine. Its own host and the public web
+            # are fine; anything else on this computer or network, this app's API included, is not.
+            # Best effort: the browser follows a redirect without asking here again.
+            target = urlsplit(route.request.url)
+            try:
+                private = target.netloc.lower() != mirror and await asyncio.to_thread(
+                    freedium.is_private_host, target.hostname)
+                await (route.abort("blockedbyclient") if private else route.continue_())
+            except Exception:
+                pass  # the page moved on before its request was answered
+
+        await page.route("**/*", guard)
+        try:
+            try:
+                response = await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except Exception as e:
+                freedium.unreachable(base)
+                code = re.search(r"net::(ERR_\w+)", str(e))
+                raise freedium.MirrorError(code.group(1) if code else type(e).__name__) from e
+            status = response.status if response else 200
+            headers = response.headers if response else {}
+            try:
+                refused = f"HTTP {status}" if status >= 400 else freedium.refusal(await page.title()) or ""
+            except Exception as e:
+                raise freedium.MirrorError(type(e).__name__) from e
+            # An error status or the mirror's own error page is its answer; waiting for a story to
+            # appear under it only delays the next mirror. The exception is a Cloudflare challenge,
+            # which a real browser can clear by itself, so that one is given the full wait.
+            if not refused or headers.get("cf-mitigated") == "challenge":
+                try:
+                    await page.wait_for_selector(freedium.STORY_SELECTOR, timeout=45000)
+                    refused = ""
+                except Exception:
+                    refused = refused or "no article appeared"
+            if refused:
+                if status in polite.PUSHBACK:  # keep the mirror's cooldown effective for both routes
+                    retry_after = headers.get("retry-after", "")
+                    limiter.pushed_back(status, int(retry_after) if retry_after.isdigit() else None)
+                raise freedium.MirrorError(refused)
             try:
                 await page.wait_for_load_state("networkidle", timeout=15000)
             except Exception:
                 pass  # long-polling pages never go idle; the article is already there
             try:
-                meta = await page.evaluate(SANITIZE_JS)
+                content = await page.content()
             except Exception as e:
-                problems.append(f"{urlsplit(base).netloc}: {type(e).__name__}")
-                continue
-            if meta and (meta.get("body") or "").strip():
-                return meta
-            problems.append(f"{urlsplit(base).netloc}: no article body")
-        raise PipelineError("No Freedium mirror returned the article (" + "; ".join(problems) + "). "
-                            "The mirrors may be down, or the link unsupported.")
+                raise freedium.MirrorError(type(e).__name__) from e
+            return freedium.extract(content, url)
+        finally:
+            try:
+                await page.unroute("**/*")  # the PDF step loads the app's own files next
+            except Exception:
+                pass
 
     def _shell(self, content):
         asset = lambda rel: Path(self.assets_dir, *rel.split("/")).as_uri()

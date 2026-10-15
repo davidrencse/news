@@ -139,7 +139,11 @@ a { color: inherit; }
 .card-meta .dot::before { content: "·"; color: var(--faint); }
 .card-title { font: 700 20px/1.25 var(--serif); letter-spacing: -.01em; margin: 6px 0 4px; }
 .card-snip { color: var(--muted); margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card-img { width: 132px; height: 88px; object-fit: cover; border-radius: 6px; background: var(--hover); align-self: center; }
+.card-thumb { position: relative; align-self: center; }
+.card-img { display: block; width: 100%; height: 88px; object-fit: cover; border-radius: 6px; background: var(--hover); }
+.read-badge { position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 5px;
+  background: rgba(16, 20, 18, .78); color: #fff; font-size: 11px; font-weight: 600; line-height: 1.55;
+  letter-spacing: .01em; pointer-events: none; }
 .card-foot { display: flex; gap: 6px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
 .card-actions { display: flex; gap: 4px; opacity: 0; transition: opacity .12s; }
 .card:hover .card-actions, .card:focus-within .card-actions { opacity: 1; }
@@ -329,7 +333,7 @@ a { color: inherit; }
   .access .chip { font-size: 12px; padding: 3px 9px; white-space: nowrap; }
 
   .card { grid-template-columns: 1fr 96px; gap: 14px; padding: 16px 0; }
-  .card-img { width: 96px; height: 70px; }
+  .card-img { height: 70px; }
   .card-title { font-size: 17px; }
   .card-snip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   /* the actions only appear on hover, which never happens on touch: put them on their own line */

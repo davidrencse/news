@@ -506,6 +506,7 @@ function libraryCard(a, showLoc) {
         ${a.author ? `<span>${esc(a.author)}</span>` : ''}
         ${a.published ? `<span class="${a.author ? 'dot' : ''}"> ${fmtDate(a.published)}</span>` : ''}
         ${a.claps ? `<span class="${a.author || a.published ? 'dot' : ''}" title="${a.claps.toLocaleString()} claps"> 👏 ${fmtCount(a.claps)}</span>` : ''}
+        ${!img && a.reading_time ? `<span class="${a.author || a.published || a.claps ? 'dot' : ''}"> ${a.reading_time} min read</span>` : ''}
       </div>
       <h2 class="card-title">${esc(a.title)}</h2>
       ${a.snippet ? `<p class="card-snip">${esc(a.snippet)}</p>` : ''}
@@ -522,7 +523,7 @@ function libraryCard(a, showLoc) {
         </span>
       </div>
     </div>
-    ${img ? `<img class="card-img" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+    ${img ? `<div class="card-thumb"><img class="card-img" src="${esc(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">${a.reading_time ? `<span class="read-badge">${a.reading_time} min</span>` : ''}</div>` : ''}
   </article>`;
 }
 

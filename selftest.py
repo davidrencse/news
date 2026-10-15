@@ -102,18 +102,40 @@ FREEDIUM_PAGE = """<!doctype html><html><head><title>Locked story - Freedium</ti
 </article></body></html>"""
 
 
+# The classic Freedium layout (what a self-hosted instance serves): no <article>, the story in
+# .main-content, site chrome around it, and here a page that also tries to reach this machine.
+CLASSIC_PAGE = f"""<!doctype html><html><head><title>Classic story - Freedium</title></head><body>
+<nav id="header"><a href="/">Freedium</a></nav>
+<div class="container"><div class="font-sans"><h1>Classic story</h1><h2>Its standfirst.</h2></div>
+  <div><a href="https://medium.com/@classic">Classic Author</a><button><a href="https://medium.com/@classic">Follow</a></button>
+    <span>October 1, 2026 (Updated: October 2, 2026)</span></div>
+  <div class="mt-8 main-content"><p class="mt-7">Classic <b>body</b> text.</p>
+    <pre><button class="hljs-copy">Copy</button><code class="hljs language-go">package main</code></pre>
+    <img src="http://localhost:{STUB_PORT}/probe-image" alt="probe"><img src="https://evil.test/pixel.png">
+    <script>fetch('http://localhost:{STUB_PORT}/probe-script').catch(() => 0); window.evil = 1;</script></div>
+</div>
+<div id="problemModal"><h1>Reporting a Problem</h1><p>Sometimes we have problems displaying some Medium posts.</p></div>
+</body></html>"""
+ERROR_PAGE = ('<!doctype html><html><head><title>Opppps.. - Freedium</title></head><body>'
+              '<div>Oppps!</div><p>Unable to identify the link as a Medium.com article page.</p></body></html>')
+STUB_HITS = []  # every path the stub mirror was asked for
+
+
 def start_stub_server():
-    """Serves a Freedium-shaped page for every path except /empty-*, which has no article body."""
+    """Serves a Freedium-shaped page for every path except /empty-* (no article body), /classic-*
+    (the classic layout) and /refused-* (the mirror's own error page, with its 404)."""
     import http.server
     import threading
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            STUB_HITS.append(self.path)
             body = ('<html><body><article><h1>Nothing here</h1>'
                     '<div class="prose">   </div></article></body></html>'
-                    if "empty-story" in self.path else FREEDIUM_PAGE)
+                    if "empty-story" in self.path else CLASSIC_PAGE if "classic-story" in self.path
+                    else ERROR_PAGE if "refused-story" in self.path else FREEDIUM_PAGE)
             raw = body.encode()
-            self.send_response(200)
+            self.send_response(404 if "refused-story" in self.path else 200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -557,6 +579,21 @@ def test_pipeline_freedium_route():
     check("iframes become a link card", 'class="card"' in html and "example.com/embed" in html)
     check("article.pdf is a PDF", open(os.path.join(out, "article.pdf"), "rb").read(5) == b"%PDF-")
 
+    # the layout a self-hosted Freedium serves, from a page that also misbehaves
+    url = "https://medium.com/@a/classic-story-212121212121"
+    PAGES[url] = post_page("212121212121", "Classic story", locked=True)
+    out = os.path.join(WORK, "render-classic")
+    meta = asyncio.run(A.pipeline.render(url, out, stage))
+    html = open(os.path.join(out, "content.html"), encoding="utf-8").read()
+    check("the classic layout is read", meta["title"] == "Classic story" and meta["author"] == "Classic Author"
+          and "<p>Classic <strong>body</strong> text.</p>" in html and "Its standfirst." in html, (meta, html[:400]))
+    check("its code keeps its language and loses the copy button",
+          '<pre data-lang="go"><code>package main</code></pre>' in html, html)
+    check("the site's own chrome stays out of the story", "Reporting a Problem" not in html and "Follow" not in html)
+    check("images from other hosts are dropped", "evil.test" not in html and "probe-image" not in html, html)
+    check("the mirror's page cannot reach this machine",
+          not any("probe" in path for path in STUB_HITS), [p for p in STUB_HITS if "probe" in p])
+
 
 def test_pipeline_failures():
     """Every failure the pipeline can hit has to come back as a clear error, not a hang or a crash."""
@@ -596,7 +633,19 @@ def test_pipeline_failures():
         check("an empty mirror page is an error", "mirror" in str(e).lower(), str(e))
         check("the error names each mirror it tried", "127.0.0.1" in str(e), str(e))
 
-    ok = "https://medium.com/@a/still-works-505050505050"
+    # the mirror's own error page: its 404 is the answer, not something to wait 45 seconds under
+    refused = "https://medium.com/@a/refused-story-414141414141"
+    PAGES[refused] = post_page("414141414141", "Refused story", locked=True)
+    began = time.time()
+    try:
+        asyncio.run(A.pipeline.render(refused, os.path.join(WORK, "r2b")))
+        check("a mirror's error page is an error", False, "no error raised")
+    except A.PipelineError as e:
+        check("a mirror's error page is an error", "HTTP 404" in str(e), str(e))
+        check("it says why the dead mirror failed too", "127.0.0.1:1: ERR_" in str(e), str(e))
+        check("and it fails without waiting for a story to appear", time.time() - began < 20, time.time() - began)
+
+    ok ="https://medium.com/@a/still-works-505050505050"
     PAGES[ok] = post_page("505050505050", "Still works", tags=("cybersecurity", "malware"))
     meta = asyncio.run(A.pipeline.render(ok, os.path.join(WORK, "r3")))
     check("the pipeline still works after those failures", meta["title"] == "Still works", meta)

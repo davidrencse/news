@@ -33,7 +33,7 @@ Out of scope: the user's own machine, `run.bat`, and environment variables (trus
 | Entry point | Source | Ends up in |
 |---|---|---|
 | `medium_render.parse_post` / `meta_of` / `render_body` | a Medium post page | `content.html`, `library.json` |
-| `pipeline.SANITIZE_JS` | a Freedium page, in a live browser | `content.html` |
+| `freedium.extract` | a Freedium page (browser DOM in local mode, raw HTTP in Telegram mode), rebuilt in Python | `content.html` |
 | `pipeline.localize_images` | `<img src>` from either route | outbound HTTP, files on disk |
 | `app.fetch_tag_feed` | Medium RSS, parsed with ElementTree | Discover list |
 | `medium_index.crawl_day` | Medium sitemaps | the SQLite FTS index |

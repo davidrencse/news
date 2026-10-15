@@ -17,6 +17,7 @@ import polite
 
 IMAGE_URL = "https://miro.medium.com/v2/resize:fit:1400/{}"
 THUMB_URL = "https://miro.medium.com/v2/resize:fill:320:214/{}"
+MAX_DIRECT_WAIT_S = 10  # longer than this to reach Medium and the story is fetched through a mirror instead
 
 
 # ------------------------------------------------------------ parsing
@@ -105,6 +106,12 @@ def prepare(url):
     medium = polite.status().get("medium.com", {})
     if medium.get("waiting_s", 0) > 10:
         return {"route": "freedium", "reason": "Medium has asked the app to slow down"}
+    # Each refusal widens the gap between requests to Medium, and a request someone is waiting on
+    # sits out half of it. While Medium keeps refusing, asking again only makes every download wait
+    # minutes to be refused, so the story goes straight to the mirror. The gap halves each quiet
+    # minute, so Medium is tried again by itself soon after.
+    if medium.get("gap_s", 0) / 2 > MAX_DIRECT_WAIT_S:
+        return {"route": "freedium", "reason": "Medium keeps refusing direct downloads"}
     try:
         page = polite.get_text(url, priority=True)  # someone is waiting for this article
     except urllib.error.HTTPError as e:

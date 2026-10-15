@@ -2,9 +2,9 @@
 cd /d "%~dp0"
 set "MEDIUM_LIBRARY_STORAGE=telegram"
 set "PYTHONDONTWRITEBYTECODE=1"
-rem Paywalled/Cloudflare-blocked stories fall back to a self-hosted Freedium (see docs\freedium-selfhost.md).
+rem Paywalled/Cloudflare-blocked stories fall back to Freedium at freedium-mirror.cfd.
 rem Override FREEDIUM_BASE to point elsewhere, or FREEDIUM_MIRRORS for a custom ordered list.
-if not defined FREEDIUM_BASE set "FREEDIUM_BASE=http://localhost:6752"
+if not defined FREEDIUM_BASE set "FREEDIUM_BASE=https://freedium-mirror.cfd"
 if not defined TGFS_PROJECT set "TGFS_PROJECT=%USERPROFILE%\Desktop\telegram-file-storage-system"
 if not exist "%TGFS_PROJECT%\src\tgfs" goto :tgfs_missing
 if not exist "%TGFS_PROJECT%\.venv\Scripts\python.exe" goto :tgfs_missing

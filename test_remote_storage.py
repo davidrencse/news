@@ -179,22 +179,49 @@ class RemoteTests(unittest.TestCase):
             self.remote.files['Medium-Library/library.json'] = data
 
     def test_download_failure_preserves_each_source_cause(self):
+        import freedium
         import medium_render
         import pipeline
         import socket
         import ssl
         import urllib.error
         failures = [urllib.error.URLError(ssl.SSLEOFError(8, 'EOF')),
-                    urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed'))]
+                    urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed')),
+                    freedium.MirrorError('the mirror could not load the story')]
+        mirrors = ['https://one.test', 'https://two.test', 'https://three.test']
         with patch.object(medium_render, 'prepare', return_value={
                 'route': 'freedium', 'reason': 'Medium refused the direct download (HTTP 403)'}), \
-                patch.object(pipeline, 'FREEDIUM_MIRRORS', ['https://one.test', 'https://two.test']), \
-                patch.object(self.app, 'fetch_news_article', side_effect=failures):
-            with self.assertRaises(pipeline.PipelineError) as caught:
-                self.app.remote_article_content({'url': 'https://medium.com/test/story'})
+                patch.object(pipeline, 'FREEDIUM_MIRRORS', mirrors), \
+                patch.object(freedium, 'fetch', side_effect=failures):
+            try:
+                with self.assertRaises(pipeline.PipelineError) as caught:
+                    self.app.remote_article_content({'url': 'https://medium.com/test/story'})
+            finally:
+                for mirror in mirrors:
+                    freedium.reachable(mirror)
         message = str(caught.exception)
-        for detail in ('HTTP 403', 'one.test', 'TLS', 'two.test', 'DNS'):
+        for detail in ('HTTP 403', 'one.test', 'TLS', 'two.test', 'DNS', 'three.test', 'could not load the story'):
             self.assertIn(detail, message)
+
+    def test_paywalled_story_is_rebuilt_from_the_mirror_page(self):
+        import freedium
+        import medium_render
+        import pipeline
+        page = ('<html><head><title>Locked - Freedium</title></head><body><h1>Locked</h1>'
+                '<a href="https://medium.com/@ann">Ann Author</a>'
+                '<div class="mt-8 main-content"><p>Paid <b>words</b><script>steal()</script>'
+                '<img src="https://miro.medium.com/v2/1*a.png" onerror="steal()"></div>'
+                '<div id="problemModal"><h1>Reporting a Problem</h1><p>Sometimes we have problems</p></div>'
+                '</body></html>')
+        with patch.object(medium_render, 'prepare', return_value={'route': 'freedium', 'reason': 'member-only story'}), \
+                patch.object(pipeline, 'FREEDIUM_MIRRORS', ['https://one.test']), \
+                patch.object(freedium.polite, 'get', return_value=page.encode()):
+            meta, content = self.app.remote_article_content({'url': 'https://medium.com/test/story'})
+        self.assertEqual((meta['title'], meta['author'], meta['route']), ('Locked', 'Ann Author', 'freedium'))
+        self.assertIn('<p>Paid <strong>words</strong>', content)
+        self.assertIn('<img src="https://miro.medium.com/v2/1*a.png" alt="">', content)
+        for leaked in ('steal', 'onerror', 'Reporting a Problem', 'Sometimes we have problems'):
+            self.assertNotIn(leaked, content)
 
     def test_source_failure_never_starts_a_telegram_write(self):
         article = {'id': 'auditfailure', 'url': 'https://medium.com/test/failure'}
@@ -225,12 +252,19 @@ class RemoteTests(unittest.TestCase):
             self.assertEqual(job['status'], 'done', job)
             restored = type(self.app.store)('unused').article(aid)
             self.assertTrue(restored['fetched'])
+            self.assertEqual(restored.get('reading_time'), 1)  # computed from the fixture content
+            self.assertEqual(self.app.public(restored)['reading_time'], 1)  # surfaced to the card payload
             doc = self.remote.read('Medium-Library/' + restored['doc'])
             self.assertIn(b'images/000.png', doc)
             folder = restored['doc'].rsplit('/', 1)[0]
             self.assertEqual(self.remote.read('Medium-Library/' + folder + '/images/000.png'), b'\x89PNG-test-image')
         finally:
             self.client.delete(f'/api/articles/{aid}')
+
+    def test_reading_minutes_counts_words_not_markup(self):
+        self.assertEqual(self.app.reading_minutes(""), 0)
+        self.assertEqual(self.app.reading_minutes("<p>one two three</p>"), 1)       # rounds up to a 1-min floor
+        self.assertEqual(self.app.reading_minutes("<p>" + "word " * 660 + "</p>"), 3)  # 660 / 220 wpm
 
     def test_remote_existence_check_is_cached_not_re_piped(self):
         # public()/the library endpoints call downloaded() per row; in Telegram mode each uncached
